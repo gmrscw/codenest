@@ -1,0 +1,78 @@
+name: codenest
+
+services:
+  web:
+    build: ./web
+    restart: unless-stopped
+    ports:
+      - "${BIND:-127.0.0.1}:${PORT:-8080}:80"
+    depends_on: [api, sync]
+
+  api:
+    build: ./api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://codenest:${POSTGRES_PASSWORD:?Run the setup script first}@db:5432/codenest
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?Run the setup script first}
+      SYNC_URL: http://sync:1235
+      RUNNER_URL: http://runner:8100
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      AI_PROVIDER: ${AI_PROVIDER:-gemini}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+    networks: [default, data, control]
+    depends_on:
+      db: { condition: service_healthy }
+
+  sync:
+    build: ./sync
+    restart: unless-stopped
+    environment:
+      API_URL: http://api:8000
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?Run the setup script first}
+    stop_grace_period: 30s # time to save open documents
+    depends_on: [api]
+
+  # Holds the Docker socket, so it is reachable from the API only and never from outside.
+  runner:
+    build: ./runner
+    restart: unless-stopped
+    environment:
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?Run the setup script first}
+      RUN_TIMEOUT: ${RUN_TIMEOUT:-10}
+      RUN_MEMORY: ${RUN_MEMORY:-256m}
+      SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [control]
+    depends_on:
+      sandbox: { condition: service_completed_successfully }
+
+  # Builds the image that user code runs in, then exits.
+  sandbox:
+    build: ./sandbox
+    image: codenest-sandbox
+    network_mode: none
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: codenest
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run the setup script first}
+      POSTGRES_DB: codenest
+    volumes:
+      - database:/var/lib/postgresql/data
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U codenest"]
+      interval: 3s
+      retries: 20
+
+networks:
+  data: { internal: true }
+  control: { internal: true }
+
+volumes:
+  database:
